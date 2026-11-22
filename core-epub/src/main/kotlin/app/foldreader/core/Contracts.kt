@@ -1,8 +1,6 @@
 package app.foldreader.core
 
 import kotlinx.serialization.Serializable
-import java.io.Closeable
-import java.io.File
 
 @Serializable
 data class EpubMetadata(
@@ -128,60 +126,3 @@ data class BookPairCandidate(
     val score: Double,
     val reason: String,
 )
-
-class EpubArchive(val file: File) : Closeable {
-    fun listEntries(): Set<String> = emptySet()
-    fun readBytes(normalizedPath: String): ByteArray? = null
-    fun readText(normalizedPath: String): String? = null
-    fun resolveRelative(basePath: String, relativeHref: String): String = relativeHref
-    fun extractCover(pkg: EpubPackage): ByteArray? = null
-    override fun close() = Unit
-}
-
-object EpubBookParser {
-    fun parse(file: File): EpubPackage = throw NotImplementedError("Implemented by :core-epub")
-    fun parse(archive: EpubArchive): EpubPackage = throw NotImplementedError("Implemented by :core-epub")
-}
-
-object BlockAnnotator {
-    fun annotateChapter(
-        archive: EpubArchive,
-        pkg: EpubPackage,
-        spineIndex: Int,
-    ): AnnotatedChapter = throw NotImplementedError("Implemented by :core-epub")
-}
-
-object BilingualAligner {
-    fun alignChapter(
-        leftArchive: EpubArchive,
-        leftPkg: EpubPackage,
-        rightArchive: EpubArchive,
-        rightPkg: EpubPackage,
-        leftChapterIndex: Int,
-    ): ChapterAlignment = throw NotImplementedError("Implemented by :core-epub")
-
-    fun detectStrategy(
-        leftPkg: EpubPackage,
-        rightPkg: EpubPackage,
-    ): AlignmentStrategy = AlignmentStrategy.FALLBACK_DP
-
-    fun mapChapterIndex(
-        leftPkg: EpubPackage,
-        rightPkg: EpubPackage,
-        leftChapterIndex: Int,
-    ): Int = leftChapterIndex.coerceIn(0, (rightPkg.spine.size - 1).coerceAtLeast(0))
-}
-
-object FootnoteResolver {
-    fun isLikelyFootnoteLink(href: String, linkText: String, epubType: String?, role: String?, inSup: Boolean): Boolean = false
-    fun resolve(
-        archive: EpubArchive,
-        currentChapterHref: String,
-        targetHref: String,
-        linkLabel: String = "",
-    ): FootnoteContent? = null
-}
-
-object BookPairMatcher {
-    fun suggestPairs(books: List<BookSummaryForMatching>): List<BookPairCandidate> = emptyList()
-}

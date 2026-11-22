@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>FoldReader</title>
+  <link rel="stylesheet" href="/assets/reader.css">
+</head>
+<body>
+  <div id="fr-reader" class="fr-reader" data-mode="SINGLE_PAGE" data-theme="PAPER">
+    <header id="fr-chrome-top" class="fr-chrome fr-chrome-top" aria-live="polite">
+      <span id="fr-chapter-title" class="fr-chapter-title"></span>
+    </header>
+    <main id="fr-page-viewport" class="fr-page-viewport" aria-label="阅读内容">
+      <div id="fr-track" class="fr-track"></div>
+    </main>
+    <footer id="fr-chrome-bottom" class="fr-chrome fr-chrome-bottom" aria-live="polite">
+      <span id="fr-page-counter" class="fr-page-counter">1 / 1</span>
+      <span id="fr-overall-progress" class="fr-overall-progress">0%</span>
+    </footer>
+  </div>
+  <script src="/assets/reader.js" defer></script>
+</body>
+</html>
