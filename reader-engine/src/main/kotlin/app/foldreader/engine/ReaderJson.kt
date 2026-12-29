@@ -64,6 +64,13 @@ object ReaderJson {
         null
     }
 
+    fun decodeSelection(json: String): TextSelection? = runCatching {
+        format.decodeFromString<TextSelection>(json)
+    }.getOrNull()?.takeIf {
+        it.excerpt.isNotBlank() && it.locator.chapterIndex >= 0 && it.locator.charOffset >= 0 &&
+            it.locator.blockId?.matches(Regex("b[0-9]+")) == true
+    }
+
     fun encodeLocator(locator: ReadingLocator): String = format.encodeToString(locator)
 
     fun decodeLocator(json: String): ReadingLocator = format.decodeFromString(json)

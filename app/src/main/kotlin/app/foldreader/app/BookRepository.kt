@@ -331,6 +331,7 @@ class BookRepository(
             bookId = bookId,
             chapterIndex = state.chapterIndex,
             blockId = state.anchorBlockId,
+            offset = state.charOffset,
             progressInChapter = state.progressInChapter.coerceIn(0f, 1f),
             overallProgress = state.overallProgress.coerceIn(0f, 1f),
             lastOpenedAt = System.currentTimeMillis(),
@@ -342,6 +343,7 @@ class BookRepository(
             bookId = bookId,
             chapterIndex = locator.chapterIndex,
             blockId = locator.blockId,
+            offset = locator.charOffset,
             progressInChapter = locator.progressInChapter.coerceIn(0f, 1f),
             overallProgress = overallProgress.coerceIn(0f, 1f),
             lastOpenedAt = System.currentTimeMillis(),
@@ -349,8 +351,7 @@ class BookRepository(
     }
 
     suspend fun setPreferredMode(bookId: String, mode: ReaderMode?) {
-        val book = books.getBook(bookId) ?: return
-        books.update(book.copy(preferredMode = mode?.name))
+        books.setMode(bookId, mode?.name)
     }
 
     suspend fun findBookmark(bookId: String, chapterIndex: Int, blockId: String?): BookmarkEntity? =

@@ -26,14 +26,28 @@ class FoldReaderJsBridge(
     private val onFootnoteClicked: (app.foldreader.core.FootnoteContent) -> Unit,
     private val onRequestNextChapter: () -> Unit,
     private val onRequestPrevChapter: () -> Unit,
+    private val onSelection: (TextSelection) -> Unit,
+    private val onHighlightClick: (Long) -> Unit,
     private val onInternalLinkClicked: (chapterIndex: Int, fragment: String?, side: String) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val spineCount: Int = maxOf(
-        source.primaryPackage.spine.size,
-        source.secondaryPackage?.spine?.size ?: 0,
-    )
+    private val spineCount = source.primaryPackage.spine.size
+
+    @JavascriptInterface
+    fun onSelection(payload: String) {
+        val selection = ReaderJson.decodeSelection(payload) ?: return
+        val book = if (selection.secondary) source.secondaryPackage ?: return else source.primaryPackage
+        if (selection.locator.chapterIndex in book.spine.indices) {
+            mainHandler.post { onSelection(selection) }
+        }
+    }
+
+    @JavascriptInterface
+    fun onHighlightClick(id: String) {
+        val key = id.toLongOrNull() ?: return
+        mainHandler.post { onHighlightClick(key) }
+    }
 
     @JavascriptInterface
     fun onPageState(serializedState: String) {
@@ -82,7 +96,7 @@ class FoldReaderJsBridge(
                 spineHref.substringAfterLast('/') == candidate.substringAfterLast('/')
         }
         if (match >= 0) {
-            val callbackIndex = if (side.equals("right", ignoreCase = true)) {
+            val callbackIndex = if (pkg === source.secondaryPackage) {
                 mapRightChapterToLeft(match, pkg)
             } else {
                 match
@@ -124,11 +138,7 @@ class FoldReaderJsBridge(
     }
 
     private fun mapRightChapterToLeft(rightIndex: Int, rightPackage: EpubPackage): Int {
-        val leftPackage = if (swapSides()) {
-            source.secondaryPackage
-        } else {
-            source.primaryPackage
-        } ?: return rightIndex
+        val leftPackage = source.primaryPackage
         val rightHref = rightPackage.spine.getOrNull(rightIndex)?.href?.trimStart()
         if (!rightHref.isNullOrBlank()) {
             leftPackage.spine.indexOfFirst { it.href.trimStart('/') == rightHref.trimStart('/') }

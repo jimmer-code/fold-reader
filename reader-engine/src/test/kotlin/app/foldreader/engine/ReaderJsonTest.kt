@@ -10,6 +10,26 @@ import kotlin.test.assertTrue
 
 class ReaderJsonTest {
     @Test
+    fun bridgePreservesSecondarySelectionAndRejectsInvalidOffsets() {
+        val selection = TextSelection(ReadingLocator(1, "b2", 11), true, "潮汐", "海岸", "shore")
+        val payload = ReaderJson.format.encodeToString(selection)
+        assertEquals(selection, ReaderJson.decodeSelection(payload))
+        assertEquals(null, ReaderJson.decodeSelection(payload.replace("11", "-1")))
+        assertEquals(null, ReaderJson.decodeSelection("garbage"))
+        val mark = ReaderHighlight(7, selection.locator, true, 2, HighlightColor.MOSS, true)
+        assertEquals(mark, ReaderJson.format.decodeFromString<ReaderHighlight>(ReaderJson.format.encodeToString(mark)))
+        val controller = ReaderController()
+        var target: ReadingLocator? = null
+        controller.onLocate = { locator, secondary, length ->
+            assertTrue(secondary)
+            assertEquals(2, length)
+            target = locator
+        }
+        controller.locate(mark.locator, mark.secondary, mark.length)
+        assertEquals(selection.locator, target)
+    }
+
+    @Test
     fun roundTripsPageStateWithNullableAlignment() {
         val state = ReaderPageState(
             chapterIndex = 2,

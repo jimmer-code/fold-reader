@@ -4,9 +4,9 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,10 +17,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,14 +33,12 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,11 +47,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SheetValue
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -75,7 +73,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.foldreader.core.BookPairCandidate
 import kotlinx.coroutines.Dispatchers
@@ -286,6 +283,17 @@ fun BookshelfScreen(
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    val recent = books.maxByOrNull { it.lastOpenedAt }
+                    if (!searchVisible && recent != null && recent.lastOpenedAt > 0) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            val completed by remember(recent.id) {
+                                repository.db.notes().completed(recent.id)
+                            }.collectAsStateWithLifecycle(0)
+                            RecentBook(recent, completed) {
+                                onOpenBook(recent, false)
+                            }
+                        }
+                    }
                     items(visibleBooks, key = { it.id }) { book ->
                         BookCard(
                             book = book,
@@ -489,24 +497,16 @@ private fun BookCard(
                 ) { Icon(Icons.Outlined.MoreHoriz, contentDescription = "书籍操作") }
             }
             Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (cover != null) {
                     Text(
                         book.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Medium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
-                    if (book.pairedBookId != null) {
-                        AssistChip(
-                            onClick = onClick,
-                            label = { Text("双语", fontSize = 10.sp) },
-                            modifier = Modifier.padding(start = 6.dp),
-                        )
-                    }
                 }
-                if (book.author.isNotBlank()) {
+                if (cover != null && book.author.isNotBlank()) {
                     Text(
                         book.author,
                         style = MaterialTheme.typography.labelSmall,
@@ -515,19 +515,25 @@ private fun BookCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (book.pairedBookId != null) {
-                    Text(
-                        "对照 ${pairedTitle.orEmpty().ifBlank { "另一本书" }}",
+                Row(Modifier.heightIn(min = 18.dp)) {
+                    if (book.pairedBookId != null) Text(
+                        "双语   ${pairedTitle.orEmpty().ifBlank { "另一本书" }}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                    else if (cover == null) Text(
+                        book.author, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { book.overallProgress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(2.dp),
+                    trackColor = MaterialTheme.colorScheme.outline,
+                    drawStopIndicator = {},
                 )
                 Text(
                     text = "${(book.overallProgress.coerceIn(0f, 1f) * 100).toInt()}%",
@@ -554,9 +560,8 @@ private fun FallbackCover(book: BookEntity) {
             )
             Spacer(Modifier.height(12.dp))
             Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-            if (book.author.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Text(book.author, style = MaterialTheme.typography.labelSmall)
+            if (book.pairedBookId != null && book.author.isNotBlank()) {
+                Text(book.author, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -647,4 +652,43 @@ private fun BookSortOrder.displayName(): String = when (this) {
     BookSortOrder.RECENT -> "最近阅读"
     BookSortOrder.TITLE -> "书名"
     BookSortOrder.ADDED -> "添加时间"
+}
+
+@Composable
+private fun RecentBook(book: BookEntity, completed: Int, onOpen: () -> Unit) {
+    val minutes = book.readingMillis / 60_000
+    val duration = when {
+        minutes >= 60 -> "${minutes / 60} 小时 ${minutes % 60} 分钟"
+        minutes > 0 -> "$minutes 分钟"
+        else -> "${book.readingMillis / 1000} 秒"
+    }
+    Surface(
+        onClick = onOpen,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("继续阅读", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                Text("${(book.overallProgress * 100).toInt()}%", fontFamily = FontFamily.Monospace)
+            }
+            Text(
+                book.title, Modifier.padding(vertical = 5.dp), style = MaterialTheme.typography.titleLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "第 ${book.lastChapterIndex + 1} 章    已读 $duration    完成 $completed 章",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+            LinearProgressIndicator(
+                progress = { book.overallProgress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                trackColor = MaterialTheme.colorScheme.outline,
+                drawStopIndicator = {},
+            )
+        }
+    }
 }

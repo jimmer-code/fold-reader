@@ -14,6 +14,27 @@ import java.util.zip.ZipOutputStream
 
 class CoreEpubTest {
     @Test
+    fun searchStreamsDomOffsetsAcrossInlineMarkupAndChapters() {
+        val file = epub3(
+            chapter1 = "<h1>First</h1><p>  😀 &amp; <em>折</em>页 Fold FOLD</p>",
+            chapter2 = "<p>折页</p>",
+        )
+        EpubArchive(file).use { archive ->
+            val book = EpubBookParser.parse(archive)
+            val hits = EpubSearch.search(archive, book, "折页").toList()
+            assertEquals(listOf(0, 1), hits.map { it.locator.chapterIndex })
+            assertEquals("b1", hits.first().locator.blockId)
+            assertEquals(7, hits.first().locator.charOffset)
+            assertTrue(hits.first().progress < hits.last().progress)
+            assertEquals(listOf(10, 15), EpubSearch.search(archive, book, "fold").map { it.locator.charOffset }.toList())
+            assertTrue(EpubSearch.search(archive, book, " ").none())
+            val first = EpubSearch.search(archive, book, "折页").first()
+            assertEquals("折页", first.excerpt.substring(first.matchStart, first.matchStart + first.matchLength))
+        }
+        file.delete()
+    }
+
+    @Test
     fun archiveNormalizesPathsAndReadsLargeZipLazily() {
         val entries = linkedMapOf(
             "META-INF/container.xml" to "<container/>",
@@ -248,4 +269,3 @@ class CoreEpubTest {
         return file
     }
 }
-

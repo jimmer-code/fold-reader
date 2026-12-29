@@ -1,11 +1,11 @@
 package app.foldreader.app
 
 import android.app.Activity
+import android.os.SystemClock
 import android.text.Html
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,14 +13,11 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -38,24 +35,16 @@ import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Toc
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RangeSlider
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -81,9 +70,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import app.foldreader.core.FootnoteContent
 import app.foldreader.core.ReadingLocator
 import app.foldreader.core.TocNode
@@ -93,9 +83,11 @@ import app.foldreader.engine.ReaderMode
 import app.foldreader.engine.ReaderPageState
 import app.foldreader.engine.ReaderTheme
 import app.foldreader.engine.ReaderTypographyConfig
+import java.util.Locale
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.Locale
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,12 +105,23 @@ fun ReaderScreen(
     val bookmarks by repository.observeBookmarks(bookId).collectAsStateWithLifecycle(emptyList())
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val model: ReaderViewModel = viewModel(key = bookId)
+    val dao = repository.db.notes()
+    val notes by remember(bookId, book?.pairedBookId) {
+        dao.observe(bookId, book?.pairedBookId)
+    }.collectAsStateWithLifecycle(emptyList())
+    val highlights = remember(notes, book?.pairedBookId) {
+        notes.map { it.highlight(bookId, book?.pairedBookId) }
+    }
+    var editing by remember { mutableStateOf<NoteEntity?>(null) }
+    var pendingJump by remember { mutableStateOf<Pair<ReadingLocator, Int>?>(null) }
+    var ready by remember { mutableStateOf(false) }
     val controller = remember(bookId) { ReaderController() }
     var source by remember(bookId) { mutableStateOf<app.foldreader.engine.ReaderSessionSource?>(null) }
     var loadError by remember(bookId) { mutableStateOf<String?>(null) }
     var pageState by remember(bookId) { mutableStateOf(ReaderPageState()) }
     var pageStateInitialized by remember(bookId) { mutableStateOf(false) }
-    var hudVisible by rememberSaveable(bookId) { mutableStateOf(true) }
+    var hudVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     var panelVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     var typographyVisible by rememberSaveable(bookId) { mutableStateOf(false) }
     var footnote by remember { mutableStateOf<FootnoteContent?>(null) }
@@ -150,7 +153,9 @@ fun ReaderScreen(
     val preferredMode = selectedModeName?.let { runCatching { ReaderMode.valueOf(it) }.getOrNull() }
         ?: if (openBilingual && book?.pairedBookId != null) ReaderMode.BILINGUAL_SIDE_BY_SIDE
         else book?.preferredReaderMode()
-    val resolvedMode = ReaderModeResolver.resolve(
+    val resolvedMode = if (!layout.isExpandedInnerScreen && selectedModeName == ReaderMode.BILINGUAL_INTERLEAVED.name) {
+        ReaderMode.BILINGUAL_INTERLEAVED
+    } else ReaderModeResolver.resolve(
         layout = layout,
         isPaired = book?.pairedBookId != null,
         preferredMode = preferredMode,
@@ -160,7 +165,13 @@ fun ReaderScreen(
         hingeGutterDp = ReaderModeResolver.hingeGutterDp(preferences.typography.hingeGutterDp, layout),
     )
     val latestPageState by rememberUpdatedState(pageState)
-    val latestPageStateInitialized by rememberUpdatedState(pageStateInitialized)
+    LaunchedEffect(resolvedMode, pendingJump) {
+        val target = pendingJump ?: return@LaunchedEffect
+        if (resolvedMode == ReaderMode.BILINGUAL_INTERLEAVED || resolvedMode == ReaderMode.BILINGUAL_SIDE_BY_SIDE) {
+            controller.locate(target.first, true, target.second)
+            pendingJump = null
+        }
+    }
 
     DisposableEffect(controller) {
         onControllerReady(controller)
@@ -171,38 +182,43 @@ fun ReaderScreen(
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    DisposableEffect(hudVisible) {
+    val showSystemBars = hudVisible && !panelVisible && editing == null
+    DisposableEffect(showSystemBars) {
         val insetsController = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-        if (hudVisible) insetsController.show(WindowInsetsCompat.Type.systemBars())
+        if (showSystemBars) insetsController.show(WindowInsetsCompat.Type.systemBars())
         else insetsController.hide(WindowInsetsCompat.Type.systemBars())
         onDispose { insetsController.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    DisposableEffect(lifecycleOwner, bookId) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                if (latestPageStateInitialized) {
-                    scope.launch { repository.saveProgress(bookId, latestPageState) }
+    LaunchedEffect(ready, lifecycleOwner, bookId) {
+        if (!ready) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var started = SystemClock.elapsedRealtime()
+            try {
+                while (true) {
+                    delay(30_000)
+                    val now = SystemClock.elapsedRealtime()
+                    withContext(NonCancellable) { repository.bookDao.addTime(bookId, now - started) }
+                    started = now
+                }
+            } finally {
+                val elapsed = SystemClock.elapsedRealtime() - started
+                withContext(NonCancellable) {
+                    repository.bookDao.addTime(bookId, elapsed)
+                    repository.saveProgress(bookId, latestPageState)
                 }
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            if (latestPageStateInitialized) {
-                scope.launch { repository.saveProgress(bookId, latestPageState) }
-            }
-        }
     }
-    LaunchedEffect(pageState, bookId) {
-        if (!pageStateInitialized || source == null) return@LaunchedEffect
+    LaunchedEffect(pageState, ready) {
+        if (!ready) return@LaunchedEffect
         delay(300)
         repository.saveProgress(bookId, pageState)
+        if (pageState.pageInChapter + 1 == pageState.totalPagesInChapter) {
+            dao.complete(CompletedChapter(bookId, pageState.chapterIndex))
+        }
     }
 
-    BackHandler {
-        if (latestPageStateInitialized) scope.launch { repository.saveProgress(bookId, latestPageState) }
-        onBack()
-    }
+    BackHandler(onBack = onBack)
 
     if (book == null) {
         ReaderLoadError(message = "找不到这本书。", onBack = onBack)
@@ -227,12 +243,37 @@ fun ReaderScreen(
             typography = typography,
             initialLocator = book!!.readingLocator(),
             controller = controller,
-            onPageStateChanged = { pageState = it },
+            onPageStateChanged = {
+                pageState = it
+                ready = true
+            },
+            highlights = highlights,
+            onSelection = { selection ->
+                val paired = book?.pairedBookId
+                val owner = if (selection.secondary) paired else bookId
+                if (owner != null) {
+                    hudVisible = false
+                    editing = NoteEntity(
+                        bookId = owner,
+                        chapterIndex = selection.locator.chapterIndex,
+                        chapterTitle = selection.chapterTitle,
+                        blockId = requireNotNull(selection.locator.blockId),
+                        charOffset = selection.locator.charOffset,
+                        excerpt = selection.excerpt,
+                        counterpart = selection.counterpart,
+                        counterpartBookId = if (selection.secondary) bookId else paired,
+                    )
+                }
+            },
+            onHighlightClick = { id ->
+                hudVisible = false
+                editing = notes.firstOrNull { it.id == id }
+            },
             onToggleHud = { hudVisible = !hudVisible },
             onFootnoteClicked = { footnote = it },
             modifier = Modifier.fillMaxSize(),
         )
-        if (hudVisible) {
+        if (showSystemBars) {
             ReaderTopHud(
                 book = book!!,
                 pageState = pageState,
@@ -240,10 +281,7 @@ fun ReaderScreen(
                 isPaired = book!!.pairedBookId != null,
                 expanded = layout.isExpandedInnerScreen,
                 isBookmarked = currentBookmark != null,
-                onBack = {
-                    if (latestPageStateInitialized) scope.launch { repository.saveProgress(bookId, latestPageState) }
-                    onBack()
-                },
+                onBack = onBack,
                 onModeSelected = { selected ->
                     selectedModeName = selected.name
                     scope.launch {
@@ -297,22 +335,58 @@ fun ReaderScreen(
     }
 
     if (panelVisible) {
-        TocBookmarksPanel(
-            source = source!!,
-            bookmarks = bookmarks,
-            activeChapter = pageState.chapterIndex,
-            expanded = layout.isExpandedInnerScreen,
-            onDismiss = { panelVisible = false },
-            onChapter = { chapter, block ->
-                controller.goToChapter(chapter, block)
-                panelVisible = false
-            },
-            onBookmark = { bookmark ->
-                controller.goToChapter(bookmark.chapterIndex, bookmark.blockId)
-                panelVisible = false
-            },
-            onDeleteBookmark = { bookmark -> scope.launch { repository.deleteBookmark(bookmark) } },
-        )
+        ReaderOverlay(layout.isExpandedInnerScreen, drawer = true, dismiss = { panelVisible = false }) {
+            TocBookmarksContent(
+                source = source!!,
+                book = book!!,
+                notes = notes,
+                model = model,
+                onEdit = { editing = it },
+                onLocate = { locator, secondary, length ->
+                    panelVisible = false
+                    hudVisible = false
+                    if (secondary && resolvedMode != ReaderMode.BILINGUAL_SIDE_BY_SIDE &&
+                        resolvedMode != ReaderMode.BILINGUAL_INTERLEAVED
+                    ) {
+                        selectedModeName = if (layout.isExpandedInnerScreen) ReaderMode.BILINGUAL_SIDE_BY_SIDE.name
+                            else ReaderMode.BILINGUAL_INTERLEAVED.name
+                        pendingJump = locator to length
+                    } else controller.locate(locator, secondary, length)
+                },
+                bookmarks = bookmarks,
+                activeChapter = pageState.chapterIndex,
+                onDismiss = { panelVisible = false },
+                onChapter = { chapter, block ->
+                    controller.goToChapter(chapter, block)
+                    panelVisible = false
+                },
+                onBookmark = { bookmark ->
+                    controller.goToChapter(bookmark.chapterIndex, bookmark.blockId)
+                    panelVisible = false
+                },
+                onDeleteBookmark = { bookmark -> scope.launch { repository.deleteBookmark(bookmark) } },
+            )
+        }
+    }
+    editing?.let { entry ->
+        ReaderOverlay(layout.isExpandedInnerScreen, drawer = false, dismiss = { editing = null }) {
+            NoteEditor(
+                entry,
+                onSave = { note ->
+                    scope.launch {
+                        dao.save(note)
+                        editing = null
+                    }
+                },
+                onDelete = {
+                    scope.launch {
+                        dao.delete(entry)
+                        editing = null
+                    }
+                },
+                onDismiss = { editing = null },
+            )
+        }
     }
     if (typographyVisible) {
         TypographyThemeSheet(
@@ -375,7 +449,7 @@ private fun ReaderTopHud(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 ModeChip("单页", mode == ReaderMode.SINGLE_PAGE) { onModeSelected(ReaderMode.SINGLE_PAGE) }
-                if (expanded || !isPaired) {
+                if (expanded) {
                     ModeChip("双页", mode == ReaderMode.DUAL_PAGE) { onModeSelected(ReaderMode.DUAL_PAGE) }
                 }
                 if (isPaired) {
@@ -453,53 +527,13 @@ private fun BoxScope.ReaderBottomHud(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TocBookmarksPanel(
-    source: app.foldreader.engine.ReaderSessionSource,
-    bookmarks: List<BookmarkEntity>,
-    activeChapter: Int,
-    expanded: Boolean,
-    onDismiss: () -> Unit,
-    onChapter: (Int, String?) -> Unit,
-    onBookmark: (BookmarkEntity) -> Unit,
-    onDeleteBookmark: (BookmarkEntity) -> Unit,
-) {
-    if (expanded) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-            Surface(
-                modifier = Modifier.fillMaxHeight().width(360.dp),
-                shape = RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp),
-                tonalElevation = 5.dp,
-            ) {
-                TocBookmarksContent(
-                    source = source,
-                    bookmarks = bookmarks,
-                    activeChapter = activeChapter,
-                    onDismiss = onDismiss,
-                    onChapter = onChapter,
-                    onBookmark = onBookmark,
-                    onDeleteBookmark = onDeleteBookmark,
-                )
-            }
-        }
-    } else {
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            TocBookmarksContent(
-                source = source,
-                bookmarks = bookmarks,
-                activeChapter = activeChapter,
-                onDismiss = onDismiss,
-                onChapter = onChapter,
-                onBookmark = onBookmark,
-                onDeleteBookmark = onDeleteBookmark,
-            )
-        }
-    }
-}
-
 @Composable
 private fun TocBookmarksContent(
+    book: BookEntity,
+    notes: List<NoteEntity>,
+    model: ReaderViewModel,
+    onEdit: (NoteEntity) -> Unit,
+    onLocate: (ReadingLocator, Boolean, Int) -> Unit,
     source: app.foldreader.engine.ReaderSessionSource,
     bookmarks: List<BookmarkEntity>,
     activeChapter: Int,
@@ -508,17 +542,33 @@ private fun TocBookmarksContent(
     onBookmark: (BookmarkEntity) -> Unit,
     onDeleteBookmark: (BookmarkEntity) -> Unit,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxWidth().padding(bottom = 18.dp)) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("阅读索引", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "关闭") }
         }
-        TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("目录") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("书签") })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            listOf("目录", "书签", "笔记与划线", "全书搜索").forEachIndexed { index, label ->
+                Column(
+                    Modifier.weight(if (index < 2) 0.75f else 1.3f).clickable { tab = index },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        label, Modifier.padding(vertical = 13.dp), style = MaterialTheme.typography.labelLarge,
+                        color = if (tab == index) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Box(Modifier.fillMaxWidth().height(if (tab == index) 1.5.dp else 0.5.dp).background(
+                        if (tab == index) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                    ))
+                }
+            }
         }
-        if (tab == 0) {
+        if (tab == 2) {
+            NotesList(book, notes, onEdit, onLocate)
+        } else if (tab == 3) {
+            SearchList(source, model, onLocate)
+        } else if (tab == 0) {
             LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(horizontal = 14.dp, vertical = 8.dp)) {
                 items(source.primaryPackage.toc) { node ->
                     TocNodeRow(node, depth = 0, activeChapter = activeChapter, onChapter = onChapter)

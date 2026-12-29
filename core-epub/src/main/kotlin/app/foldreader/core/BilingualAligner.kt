@@ -12,9 +12,10 @@ object BilingualAligner {
         rightArchive: EpubArchive,
         rightPkg: EpubPackage,
         leftChapterIndex: Int,
+        rightChapterIndex: Int? = null,
     ): ChapterAlignment {
         val leftIndex = leftChapterIndex.coerceIn(0, (leftPkg.spine.size - 1).coerceAtLeast(0))
-        val rightIndex = mapChapterIndex(leftPkg, rightPkg, leftIndex)
+        val rightIndex = rightChapterIndex ?: mapChapterIndex(leftPkg, rightPkg, leftIndex)
         val leftChapter = BlockAnnotator.annotateChapter(leftArchive, leftPkg, leftIndex)
         val rightChapter = BlockAnnotator.annotateChapter(rightArchive, rightPkg, rightIndex)
         val strategy = detectStrategy(leftPkg, rightPkg)
@@ -294,4 +295,3 @@ object BilingualAligner {
             codePoint in 0x4E00..0x9FFF ||
             codePoint in 0xF900..0xFAFF
 }
-

@@ -132,6 +132,11 @@ private fun FoldReaderTheme(theme: ReaderTheme, content: @Composable () -> Unit)
             surfaceVariant = surface,
             onSurfaceVariant = muted,
             outline = border,
+            outlineVariant = border,
+            secondaryContainer = border,
+            onSecondaryContainer = text,
+            primaryContainer = border,
+            onPrimaryContainer = text,
         )
     } else {
         lightColorScheme(
@@ -144,6 +149,11 @@ private fun FoldReaderTheme(theme: ReaderTheme, content: @Composable () -> Unit)
             surfaceVariant = surface,
             onSurfaceVariant = muted,
             outline = border,
+            outlineVariant = border,
+            secondaryContainer = border,
+            onSecondaryContainer = text,
+            primaryContainer = border,
+            onPrimaryContainer = text,
         )
     }
     MaterialTheme(colorScheme = scheme, content = content)

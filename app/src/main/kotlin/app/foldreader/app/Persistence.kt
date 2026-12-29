@@ -24,6 +24,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
 import androidx.room.Update
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import app.foldreader.core.ReadingLocator
 import app.foldreader.engine.ReaderMode
 import app.foldreader.engine.ReaderTheme
@@ -56,6 +58,8 @@ data class BookEntity(
     val overallProgress: Float = 0f,
     val addedAt: Long = System.currentTimeMillis(),
     val lastOpenedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val lastCharOffset: Int = 0,
+    @ColumnInfo(defaultValue = "0") val readingMillis: Long = 0L,
 )
 
 @Entity(
@@ -124,8 +128,14 @@ interface BookDao {
     @Query("UPDATE books SET pairedBookId = :pairedBookId WHERE id = :bookId")
     suspend fun setPairing(bookId: String, pairedBookId: String?)
 
+    @Query("UPDATE books SET preferredMode = :mode WHERE id = :id")
+    suspend fun setMode(id: String, mode: String?)
+
+    @Query("UPDATE books SET readingMillis = readingMillis + :millis WHERE id = :id")
+    suspend fun addTime(id: String, millis: Long)
+
     @Query(
-        "UPDATE books SET lastChapterIndex = :chapterIndex, lastBlockId = :blockId, " +
+        "UPDATE books SET lastChapterIndex = :chapterIndex, lastBlockId = :blockId, lastCharOffset = :offset, " +
             "lastProgressInChapter = :progressInChapter, overallProgress = :overallProgress, " +
             "lastOpenedAt = :lastOpenedAt WHERE id = :bookId",
     )
@@ -136,6 +146,7 @@ interface BookDao {
         progressInChapter: Float,
         overallProgress: Float,
         lastOpenedAt: Long,
+        offset: Int = 0,
     )
 }
 
@@ -170,12 +181,14 @@ interface BookmarkDao {
 }
 
 @Database(
-    entities = [BookEntity::class, BookmarkEntity::class],
-    version = 1,
+    entities = [BookEntity::class, BookmarkEntity::class, NoteEntity::class, CompletedChapter::class],
+    version = 2,
     exportSchema = true,
 )
 abstract class FoldReaderDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
+
+    abstract fun notes(): NotesDao
 
     abstract fun bookmarkDao(): BookmarkDao
 
@@ -185,7 +198,11 @@ abstract class FoldReaderDatabase : RoomDatabase() {
                 context.applicationContext,
                 FoldReaderDatabase::class.java,
                 "foldreader.db",
-            ).fallbackToDestructiveMigration().build()
+            ).addMigrations(object : Migration(1, 2) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    migrationSql.forEach { db.execSQL(it) }
+                }
+            }).build()
     }
 }
 
@@ -340,6 +357,7 @@ fun BookEntity.preferredReaderMode(): ReaderMode? = preferredMode?.let {
 fun BookEntity.readingLocator(): ReadingLocator = ReadingLocator(
     chapterIndex = lastChapterIndex,
     blockId = lastBlockId,
+    charOffset = lastCharOffset,
     progressInChapter = lastProgressInChapter,
 )
 
@@ -354,6 +372,7 @@ object BookProgressPersistence {
     ): BookEntity = book.copy(
         lastChapterIndex = locator.chapterIndex,
         lastBlockId = locator.blockId,
+        lastCharOffset = locator.charOffset,
         lastProgressInChapter = locator.progressInChapter.coerceIn(0f, 1f),
         overallProgress = overallProgress.coerceIn(0f, 1f),
         lastOpenedAt = lastOpenedAt,

@@ -130,7 +130,7 @@ class EpubVirtualServer(
 
         return try {
             val future: Future<ReaderChapterPayload> = chapterExecutor.submit<ReaderChapterPayload> {
-                prepareChapter(mode, index, swap)
+                prepareChapter(mode, index, swap, uri.getQueryParameter("secondary")?.toIntOrNull())
             }
             val payload = future.get(CHAPTER_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             response(
@@ -145,7 +145,7 @@ class EpubVirtualServer(
         }
     }
 
-    private fun prepareChapter(mode: ReaderMode, requestedIndex: Int, swap: Boolean): ReaderChapterPayload =
+    private fun prepareChapter(mode: ReaderMode, requestedIndex: Int, swap: Boolean, secondaryIndex: Int?): ReaderChapterPayload =
         when (mode) {
             ReaderMode.SINGLE_PAGE,
             ReaderMode.DUAL_PAGE,
@@ -153,7 +153,7 @@ class EpubVirtualServer(
 
             ReaderMode.BILINGUAL_SIDE_BY_SIDE,
             ReaderMode.BILINGUAL_INTERLEAVED,
-            -> prepareBilingual(mode, requestedIndex, swap)
+            -> prepareBilingual(mode, requestedIndex, swap, secondaryIndex)
         }
 
     private fun prepareSingle(mode: ReaderMode, requestedIndex: Int): ReaderChapterPayload {
@@ -172,7 +172,7 @@ class EpubVirtualServer(
         )
     }
 
-    private fun prepareBilingual(mode: ReaderMode, requestedIndex: Int, swap: Boolean): ReaderChapterPayload {
+    private fun prepareBilingual(mode: ReaderMode, requestedIndex: Int, swap: Boolean, secondaryIndex: Int?): ReaderChapterPayload {
         val secondary = secondaryArchive
         val secondaryPkg = secondaryPackage
         if (secondary == null || secondaryPkg == null || secondaryPkg.spine.isEmpty()) {
@@ -180,65 +180,35 @@ class EpubVirtualServer(
             return fallback.copy(leftStylesheets = fallback.stylesheets)
         }
 
-        val leftArchive: EpubArchive
-        val leftPackage: EpubPackage
-        val rightArchive: EpubArchive
-        val rightPackage: EpubPackage
-        val leftMount: String
-        val rightMount: String
-        if (swap) {
-            leftArchive = secondary
-            leftPackage = secondaryPkg
-            rightArchive = primaryArchive
-            rightPackage = primaryPackage
-            leftMount = mountUrl("secondary")
-            rightMount = mountUrl("primary")
-        } else {
-            leftArchive = primaryArchive
-            leftPackage = primaryPackage
-            rightArchive = secondary
-            rightPackage = secondaryPkg
-            leftMount = mountUrl("primary")
-            rightMount = mountUrl("secondary")
-        }
-
-        val leftIndex = requestedIndex.coerceIn(0, (leftPackage.spine.size - 1).coerceAtLeast(0))
+        // Keep the primary spine stable when the reader swaps the visual columns.
         val alignment = BilingualAligner.alignChapter(
-            leftArchive = leftArchive,
-            leftPkg = leftPackage,
-            rightArchive = rightArchive,
-            rightPkg = rightPackage,
-            leftChapterIndex = leftIndex,
+            primaryArchive, primaryPackage, secondary, secondaryPkg, requestedIndex, secondaryIndex,
         )
-        val leftHref = alignment.leftHref.ifBlank {
-            leftPackage.spine.getOrNull(alignment.leftChapterIndex)?.href.orEmpty()
+        val primaryMount = mountUrl("primary")
+        val secondaryMount = mountUrl("secondary")
+        val rows = alignment.rows.rewrite(alignment.leftHref, primaryMount, alignment.rightHref, secondaryMount)
+        val primaryStyles = alignment.leftStylesheets.map {
+            resolveStyleUrl(primaryArchive, alignment.leftHref, it, primaryMount)
         }
-        val rightHref = alignment.rightHref.ifBlank {
-            rightPackage.spine.getOrNull(alignment.rightChapterIndex)?.href.orEmpty()
+        val secondaryStyles = alignment.rightStylesheets.map {
+            resolveStyleUrl(secondary, alignment.rightHref, it, secondaryMount)
         }
         return ReaderChapterPayload(
             mode = mode,
-            chapterIndex = leftIndex,
+            chapterIndex = alignment.leftChapterIndex,
             title = alignment.leftTitle,
-            href = leftHref,
-            stylesheets = alignment.leftStylesheets.map {
-                resolveStyleUrl(leftArchive, leftHref, it, leftMount)
-            },
-            spineCount = maxOf(leftPackage.spine.size, rightPackage.spine.size),
+            href = alignment.leftHref,
+            spineCount = primaryPackage.spine.size,
             alignmentStrategy = alignment.strategy,
-            rows = alignment.rows.rewrite(leftHref, leftMount, rightHref, rightMount),
-            leftChapterIndex = alignment.leftChapterIndex,
-            rightChapterIndex = alignment.rightChapterIndex,
-            leftTitle = alignment.leftTitle,
-            rightTitle = alignment.rightTitle,
-            leftHref = alignment.leftHref,
-            rightHref = alignment.rightHref,
-            leftStylesheets = alignment.leftStylesheets.map {
-                resolveStyleUrl(leftArchive, leftHref, it, leftMount)
-            },
-            rightStylesheets = alignment.rightStylesheets.map {
-                resolveStyleUrl(rightArchive, rightHref, it, rightMount)
-            },
+            rows = if (swap) rows.map { it.copy(leftBlocks = it.rightBlocks, rightBlocks = it.leftBlocks) } else rows,
+            leftChapterIndex = if (swap) alignment.rightChapterIndex else alignment.leftChapterIndex,
+            rightChapterIndex = if (swap) alignment.leftChapterIndex else alignment.rightChapterIndex,
+            leftTitle = if (swap) alignment.rightTitle else alignment.leftTitle,
+            rightTitle = if (swap) alignment.leftTitle else alignment.rightTitle,
+            leftHref = if (swap) alignment.rightHref else alignment.leftHref,
+            rightHref = if (swap) alignment.leftHref else alignment.rightHref,
+            leftStylesheets = if (swap) secondaryStyles else primaryStyles,
+            rightStylesheets = if (swap) primaryStyles else secondaryStyles,
         )
     }
 

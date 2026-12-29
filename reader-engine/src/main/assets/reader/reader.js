@@ -48,8 +48,192 @@
     return Math.max(min, Math.min(max, value));
   }
 
-  function safeId(value) {
-    return String(value || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  let highlights = [];
+  let painted = [];
+  const linkedNotes = new Map();
+  let flashTimer;
+  let focusAnchor = null;
+
+  function isSecondary(node) {
+    const side = node.closest("[data-fr-side]");
+    return !!side && (side.dataset.frSide === "right") !== state.loadedSwap;
+  }
+
+  function sideChapter(secondary) {
+    if (!secondary) return state.chapterIndex;
+    return state.loadedSwap ? state.payload.leftChapterIndex : state.payload.rightChapterIndex;
+  }
+
+  function findBlock(id, secondary) {
+    if (!/^b[0-9]+$/.test(id)) return null;
+    return [...track.querySelectorAll('[data-fr-block="' + id + '"]')]
+      .find(node => isSecondary(node) === !!secondary);
+  }
+
+  // Offsets are UTF-16 code units in textContent, identical to EpubSearch.
+  function textRange(block, start, length) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let offset = 0;
+    let started = false;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const end = offset + node.length;
+      if (!started && start < end) {
+        range.setStart(node, start - offset);
+        started = true;
+      }
+      if (started && start + length <= end) {
+        range.setEnd(node, start + length - offset);
+        return range;
+      }
+      offset = end;
+    }
+    if (!started) return null;
+    range.setEnd(block, block.childNodes.length);
+    return range;
+  }
+
+  function otherSide(block) {
+    const side = block.closest("[data-fr-side]");
+    return side && side.parentElement.querySelector('[data-fr-side]:not([data-fr-side="' + side.dataset.frSide + '"])');
+  }
+
+  function annotate(paragraph) {
+    const selection = window.getSelection();
+    if (!selection.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    const blocks = [...track.querySelectorAll("[data-fr-block]")].filter(node => range.intersectsNode(node));
+    const first = blocks[0];
+    if (!first) return;
+    const secondary = isSecondary(first);
+    const selected = paragraph ? [first] : blocks.filter(node => isSecondary(node) === secondary);
+    const counterparts = new Set();
+    let charOffset = 0;
+    let excerpt = "";
+    for (const block of selected) {
+      const part = document.createRange();
+      part.selectNodeContents(block);
+      if (!paragraph && block.contains(range.startContainer)) {
+        part.setEnd(range.startContainer, range.startOffset);
+        charOffset = part.toString().length;
+        part.selectNodeContents(block);
+        part.setStart(range.startContainer, range.startOffset);
+      }
+      if (!paragraph && block.contains(range.endContainer)) part.setEnd(range.endContainer, range.endOffset);
+      excerpt += part.toString();
+      const other = otherSide(block);
+      if (other) counterparts.add(other);
+    }
+    if (!excerpt.trim()) return;
+    bridge.onSelection(JSON.stringify({
+      locator: { chapterIndex: sideChapter(secondary), blockId: first.dataset.frBlock, charOffset },
+      secondary,
+      chapterTitle: secondary ? (state.loadedSwap ? state.payload.leftTitle : state.payload.rightTitle) : state.payload.title,
+      excerpt,
+      counterpart: [...counterparts].map(node => node.textContent.trim()).join("\n")
+    }));
+    selection.removeAllRanges();
+  }
+
+  function paintHighlights() {
+    painted = [];
+    linkedNotes.clear();
+    if (!state.payload) return;
+    if (CSS.highlights) CSS.highlights.clear();
+    track.querySelectorAll("mark[data-fr-ink]").forEach(mark => mark.replaceWith(...mark.childNodes));
+    track.querySelectorAll("[data-fr-linked]").forEach(node => delete node.dataset.frLinked);
+    for (const mark of highlights) {
+      const {chapterIndex, blockId, charOffset} = mark.locator;
+      if (chapterIndex !== sideChapter(mark.secondary)) continue;
+      let number = Number(blockId.slice(1));
+      let remaining = mark.length;
+      let start = charOffset;
+      while (remaining > 0) {
+        const block = findBlock("b" + number++, mark.secondary);
+        if (!block) break;
+        const length = Math.min(remaining, block.textContent.length - start);
+        if (length > 0) {
+          const range = textRange(block, start, length);
+          if (range) {
+            if (CSS.highlights) {
+              if (!CSS.highlights.has(mark.color)) CSS.highlights.set(mark.color, new Highlight());
+              CSS.highlights.get(mark.color).add(range);
+            } else {
+              wrapRange(block, start, length, mark.color);
+            }
+            painted.push({block, start, length, id: mark.id});
+            const other = mark.linked && otherSide(block);
+            if (other && other.textContent.trim()) {
+              other.dataset.frLinked = mark.color;
+              linkedNotes.set(other, mark.id);
+            }
+          }
+          remaining -= length;
+        }
+        start = 0;
+      }
+    }
+  }
+
+  // Older WebViews can only paint one text node at a time. Keep inline elements intact.
+  function wrapRange(block, start, length, color) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const pieces = [];
+    let offset = 0;
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const end = offset + node.length;
+      if (end > start && offset < start + length) {
+        const piece = document.createRange();
+        piece.setStart(node, Math.max(0, start - offset));
+        piece.setEnd(node, Math.min(node.length, start + length - offset));
+        pieces.push(piece);
+      }
+      offset = end;
+    }
+    for (const piece of pieces) {
+      const mark = document.createElement("mark");
+      mark.dataset.frInk = color;
+      piece.surroundContents(mark);
+    }
+  }
+
+  function hitHighlight(event) {
+    for (const item of painted) {
+      if (!item.block.contains(event.target)) continue;
+      const range = textRange(item.block, item.start, item.length);
+      if (range && [...range.getClientRects()].some(rect =>
+        event.clientX >= rect.left && event.clientX <= rect.right &&
+        event.clientY >= rect.top && event.clientY <= rect.bottom)) {
+        bridge.onHighlightClick(String(item.id));
+        return true;
+      }
+    }
+    const linked = linkedNotes.get(event.target.closest("[data-fr-side]"));
+    if (linked && !event.target.closest("a")) {
+      bridge.onHighlightClick(String(linked));
+      return true;
+    }
+    return false;
+  }
+
+  function flash(block, offset, length) {
+    clearTimeout(flashTimer);
+    const range = textRange(block, offset, length);
+    if (!range) return;
+    const rect = range.getClientRects()[0];
+    if (rect) {
+      for (const box of [block.closest(".fr-table"), block.closest(".is-oversized")]) {
+        if (!box) continue;
+        const bounds = box.getBoundingClientRect();
+        box.scrollTop += rect.top - bounds.top - 16;
+        box.scrollLeft += rect.left - bounds.left - 16;
+      }
+    }
+    if (CSS.highlights) CSS.highlights.set("focus", new Highlight(range));
+    else wrapRange(block, offset, length, "focus");
+    flashTimer = setTimeout(paintHighlights, 1600);
   }
 
   function blocksHtml(blocks) {
@@ -59,10 +243,13 @@
   }
 
   function setPageDimensions() {
+    // Some Android WebViews resolve vh/dvh to zero inside an edge-to-edge AndroidView.
+    document.documentElement.style.height = window.innerHeight + "px";
+    reader.style.height = window.innerHeight + "px";
     var chromeHeight = (document.getElementById("fr-chrome-top") || {}).offsetHeight || 24;
     chromeHeight += (document.getElementById("fr-chrome-bottom") || {}).offsetHeight || 24;
-    var width = Math.max(240, viewport.clientWidth);
-    var height = Math.max(200, viewport.clientHeight);
+    var width = Math.max(240, viewport.getBoundingClientRect().width);
+    var height = Math.max(1, viewport.getBoundingClientRect().height);
     var mx = Math.max(0, Number(state.typography.marginHorizontalDp || 24));
     var my = Math.max(0, Number(state.typography.marginVerticalDp || 20));
     var gutter = Math.max(0, Number(state.typography.hingeGutterDp || 36));
@@ -110,6 +297,13 @@
   }
 
   function waitForAssets(container) {
+    container.querySelectorAll("table").forEach(table => {
+      const box = document.createElement("div");
+      box.className = "fr-table";
+      box.tabIndex = 0;
+      table.replaceWith(box);
+      box.appendChild(table);
+    });
     var imagePromises = Array.prototype.map.call(container.querySelectorAll("img"), function (image) {
       if (typeof image.decode === "function") {
         return image.decode().catch(function () {});
@@ -214,37 +408,33 @@
     return sentinel;
   }
 
-  function activeBlock() {
-    var candidates = Array.prototype.slice.call(track.querySelectorAll("[data-fr-block]"));
-    if (!candidates.length) return null;
-    var viewportRect = viewport.getBoundingClientRect();
-    var best = null;
-    var bestScore = Infinity;
-    candidates.forEach(function (node) {
-      var rect = node.getBoundingClientRect();
-      if (rect.width <= 0 && rect.height <= 0) return;
-      if (rect.right <= viewportRect.left + 1 || rect.left >= viewportRect.right - 1) return;
-      if (rect.bottom <= viewportRect.top + 1 || rect.top >= viewportRect.bottom - 1) return;
-      var score = Math.max(0, rect.left - viewportRect.left) * 0.25 + Math.max(0, rect.top - viewportRect.top);
-      if (score < bestScore) {
-        best = node;
-        bestScore = score;
-      }
-    });
-    return best || candidates[0];
-  }
-
   function captureAnchor() {
-    var node = activeBlock();
-    if (!node) return { blockId: state.anchorBlockId, spreadIndex: state.spreadIndex };
-    return {
-      blockId: node.getAttribute("data-fr-block"),
-      spreadIndex: spreadForNode(node),
-      fragment: null
-    };
+    if (focusAnchor) return focusAnchor;
+    const viewportRect = viewport.getBoundingClientRect();
+    const trackLeft = track.getBoundingClientRect().left;
+    const pitch = state.mode === "BILINGUAL_SIDE_BY_SIDE" ? viewportRect.width : state.spreadPitch;
+    const left = trackLeft + state.spreadIndex * pitch;
+    const right = left + viewportRect.width;
+    for (const block of track.querySelectorAll("[data-fr-block]")) {
+      if (isSecondary(block)) continue;
+      const box = block.closest(".fr-table") || block;
+      if (![...box.getClientRects()].some(rect => rect.right > left && rect.left < right)) continue;
+      let lo = 0;
+      let hi = block.textContent.length;
+      if (spreadForNode(block) < state.spreadIndex) {
+        while (lo < hi) {
+          const mid = Math.floor((lo + hi) / 2);
+          const range = textRange(block, mid, 1);
+          if (range && spreadForNode(block, range) < state.spreadIndex) lo = mid + 1;
+          else hi = mid;
+        }
+      }
+      return { blockId: block.dataset.frBlock, charOffset: lo, spreadIndex: state.spreadIndex };
+    }
+    return { spreadIndex: state.spreadIndex };
   }
 
-  function spreadForNode(node) {
+  function spreadForNode(node, range) {
     var spread = node.closest(".fr-spread");
     if (spread) {
       var spreads = Array.prototype.indexOf.call(track.children, spread);
@@ -254,7 +444,9 @@
     if (!flow) return 0;
     var mx = Math.max(0, Number(state.typography.marginHorizontalDp || 24));
     var flowRect = flow.getBoundingClientRect();
-    var rect = node.getBoundingClientRect();
+    // A horizontally scrolling cell can lie several columns beyond its page.
+    const target = node.closest(".fr-table") || range || node;
+    var rect = target.getClientRects()[0] || node.getBoundingClientRect();
     var relLeft = rect.left - (flowRect.left + mx);
     var pitch = Math.max(1, state.colW + state.colGap);
     var column = Math.max(0, Math.floor((relLeft + 2) / pitch));
@@ -263,15 +455,12 @@
 
   function restoreAnchor(anchor) {
     if (!anchor) return;
-    var node = null;
-    if (anchor.blockId) {
-      node = Array.prototype.find.call(track.querySelectorAll("[data-fr-block]"), function (item) {
-        return item.getAttribute("data-fr-block") === anchor.blockId;
-      });
-    }
+    const node = findBlock(anchor.blockId, anchor.secondary);
     if (node) {
+      const range = textRange(node, anchor.charOffset || 0, 1);
+      focusAnchor = anchor;
       state.anchorBlockId = anchor.blockId;
-      state.spreadIndex = clamp(spreadForNode(node), 0, Math.max(0, state.totalSpreads - 1));
+      state.spreadIndex = clamp(spreadForNode(node, range), 0, Math.max(0, state.totalSpreads - 1));
     } else if (typeof anchor.spreadIndex === "number") {
       state.spreadIndex = clamp(anchor.spreadIndex, 0, Math.max(0, state.totalSpreads - 1));
     }
@@ -296,7 +485,8 @@
       return node;
     });
     return waitForAssets(measure).then(function () {
-      var pageHeight = Math.max(1, viewport.clientHeight - 2 * Number(state.typography.marginVerticalDp || 20));
+      if (!measure.isConnected) return;
+      var pageHeight = Math.max(1, viewport.getBoundingClientRect().height - 2 * Number(state.typography.marginVerticalDp || 20));
       var heights = nodes.map(function (node) { return node.getBoundingClientRect().height; });
       measure.remove();
       track.innerHTML = "";
@@ -341,7 +531,7 @@
   }
 
   function updateTransform(animate) {
-    var width = Math.max(1, viewport.clientWidth);
+    var width = Math.max(1, viewport.getBoundingClientRect().width);
     var isBilingualGrid = state.mode === "BILINGUAL_SIDE_BY_SIDE" && !!track.querySelector(".fr-spread");
     track.style.inlineSize = "100%";
     if (isBilingualGrid) {
@@ -370,9 +560,10 @@
     var overall = state.config && Number(state.config.spineCount) > 0
       ? clamp((state.chapterIndex + state.progressInChapter) / Number(state.config.spineCount), 0, 1)
       : state.progressInChapter;
-    state.anchorBlockId = (activeBlock() || {}).getAttribute
-      ? activeBlock().getAttribute("data-fr-block")
-      : state.anchorBlockId;
+    const anchor = captureAnchor();
+    const peer = anchor.secondary ? findBlock(anchor.blockId, true) : null;
+    const primary = peer ? otherSide(peer)?.querySelector("[data-fr-block]") : null;
+    state.anchorBlockId = primary?.dataset.frBlock || anchor.blockId;
     counterNode.textContent = pageLabel();
     overallNode.textContent = Math.round(overall * 100) + "%";
     if (typeof bridge.onPageState === "function") {
@@ -385,6 +576,7 @@
         progressInChapter: state.progressInChapter,
         overallProgress: overall,
         anchorBlockId: state.anchorBlockId || null,
+        charOffset: anchor.secondary ? 0 : anchor.charOffset || 0,
         alignmentStrategy: state.payload && state.payload.alignmentStrategy || null
       }));
     }
@@ -393,7 +585,8 @@
   function renderPayload(payload, anchor, targetFragment, atEnd) {
     var token = ++state.renderToken;
     state.payload = payload;
-    state.chapterIndex = Number(payload.chapterIndex || state.chapterIndex);
+    state.chapterIndex = Number(payload.chapterIndex);
+    focusAnchor = null;
     state.spreadIndex = 0;
     state.totalSpreads = 1;
     state.totalColumns = 1;
@@ -416,6 +609,7 @@
       var flow = state.mode === "BILINGUAL_INTERLEAVED" ? renderInterleaved(payload) : renderSingle(payload);
       appendEndSentinel(flow);
       renderPromise = waitForAssets(flow).then(function () {
+        if (token !== state.renderToken) return;
         state.totalColumns = countCssColumns(flow);
         state.totalSpreads = state.mode === "DUAL_PAGE" ? Math.max(1, Math.ceil(state.totalColumns / 2)) : state.totalColumns;
         return state.totalSpreads;
@@ -425,10 +619,13 @@
       if (token !== state.renderToken) return;
       updateTransform(false);
       if (atEnd) state.spreadIndex = Math.max(0, state.totalSpreads - 1);
-      restoreAnchor(anchor || (state.config && state.config.initialLocator ? {
-        blockId: state.config.initialLocator.blockId,
-        spreadIndex: 0
-      } : null));
+      paintHighlights();
+      restoreAnchor(atEnd ? {spreadIndex: state.spreadIndex} : anchor);
+      if (anchor?.length) {
+        const target = findBlock(anchor.blockId, anchor.secondary);
+        if (target) flash(target, anchor.charOffset, anchor.length);
+        delete anchor.length;
+      }
       if (targetFragment) {
         var target = document.getElementById(targetFragment);
         if (target) {
@@ -439,16 +636,20 @@
       state.loading = false;
       reportState();
     }).catch(function () {
-      if (token === state.renderToken) state.loading = false;
+      if (token !== state.renderToken) return;
+      state.loading = false;
+      titleNode.textContent = "章节排版失败";
     });
   }
 
   function loadChapter(index, anchor, targetFragment, atEnd) {
     state.requestToken++;
+    state.renderToken++;
     var requestToken = state.requestToken;
     state.loading = true;
     var params = new URLSearchParams();
     params.set("mode", state.mode);
+    if (anchor?.secondary) params.set("secondary", String(anchor.chapterIndex));
     params.set("index", String(Math.max(0, Number(index) || 0)));
     params.set("swap", state.typography.swapBilingualSides ? "true" : "false");
     fetch("/api/chapter?" + params.toString(), { cache: "no-store" })
@@ -471,6 +672,7 @@
 
   function nextPage() {
     if (state.loading) return;
+    focusAnchor = null;
     if (state.spreadIndex < state.totalSpreads - 1) {
       state.spreadIndex++;
       updateTransform(true);
@@ -482,6 +684,7 @@
 
   function prevPage() {
     if (state.loading) return;
+    focusAnchor = null;
     if (state.spreadIndex > 0) {
       state.spreadIndex--;
       updateTransform(true);
@@ -534,6 +737,7 @@
     if (href.charAt(0) === "#") {
       var local = document.getElementById(href.substring(1));
       if (local) {
+        focusAnchor = null;
         state.spreadIndex = clamp(spreadForNode(local), 0, state.totalSpreads - 1);
         updateTransform(false);
         reportState();
@@ -554,6 +758,10 @@
       event.preventDefault();
       return;
     }
+    if (!window.getSelection().isCollapsed || hitHighlight(event)) {
+      event.preventDefault();
+      return;
+    }
     var link = event.target.closest ? event.target.closest("a") : null;
     if (link && viewport.contains(link)) {
       event.preventDefault();
@@ -562,7 +770,7 @@
     }
     var row = event.target.closest ? event.target.closest(".fr-row") : null;
     if (row) highlightRow(row);
-    var ratio = event.clientX / Math.max(1, viewport.clientWidth);
+    var ratio = event.clientX / Math.max(1, viewport.getBoundingClientRect().width);
     if (ratio < 0.26) prevPage();
     else if (ratio > 0.74) nextPage();
     else toggleHud();
@@ -570,6 +778,7 @@
 
   viewport.addEventListener("pointerdown", function (event) {
     if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+    if (event.target.closest(".fr-table") || !window.getSelection().isCollapsed) return;
     gesture = { x: event.clientX, y: event.clientY, id: event.pointerId };
   });
 
@@ -578,7 +787,7 @@
     var dx = event.clientX - gesture.x;
     var dy = event.clientY - gesture.y;
     gesture = null;
-    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+    if (!window.getSelection().isCollapsed || Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
     suppressClickUntil = Date.now() + 260;
     if (dx < 0) nextPage();
     else prevPage();
@@ -600,29 +809,43 @@
     resizeTimer = window.setTimeout(function () {
       var anchor = captureAnchor();
       applyTypography();
-      if (state.payload) renderPayload(state.payload, anchor);
+      if (state.payload && !state.loading) renderPayload(state.payload, anchor);
     }, 100);
   });
 
   window.FoldReaderHost = {
+    annotate,
+    setHighlights: function (items) {
+      highlights = items;
+      if (!state.loading) paintHighlights();
+    },
+    locate: function (index, locator, secondary, length, mode, typography) {
+      state.mode = mode;
+      state.typography = Object.assign({}, defaultTypography, typography);
+      applyTypography();
+      loadChapter(index, {...locator, secondary, length});
+    },
     configure: function (config) {
       state.config = config || {};
       state.mode = state.config.mode || "SINGLE_PAGE";
       state.typography = Object.assign({}, defaultTypography, state.config.typography || {});
       state.chapterIndex = state.config.initialLocator ? Number(state.config.initialLocator.chapterIndex || 0) : 0;
       applyTypography();
-      loadChapter(state.chapterIndex, {
-        blockId: state.config.initialLocator && state.config.initialLocator.blockId,
-        spreadIndex: 0
-      });
+      loadChapter(state.chapterIndex, state.config.initialLocator);
     },
     setMode: function (mode, typography) {
       var anchor = captureAnchor();
       var nextMode = mode || state.mode;
       var nextTypography = Object.assign({}, state.typography, typography || {});
+      if (state.loading && nextMode === state.mode &&
+          JSON.stringify(nextTypography) === JSON.stringify(state.typography)) return;
       var needsReload = !state.payload ||
         nextMode !== state.loadedMode ||
         !!nextTypography.swapBilingualSides !== !!state.loadedSwap;
+      if (anchor.secondary && !nextMode.startsWith("BILINGUAL")) {
+        const peer = findBlock(anchor.blockId, true);
+        anchor = {blockId: peer && otherSide(peer)?.querySelector("[data-fr-block]")?.dataset.frBlock};
+      }
       state.mode = nextMode;
       state.typography = nextTypography;
       applyTypography();
@@ -651,6 +874,7 @@
       loadChapter(index, null, String(fragment || "").replace(/^#/, ""), atEnd === true);
     },
     goToProgressInChapter: function (fraction) {
+      focusAnchor = null;
       state.spreadIndex = clamp(Math.round(clamp(Number(fraction) || 0, 0, 1) * Math.max(0, state.totalSpreads - 1)), 0, Math.max(0, state.totalSpreads - 1));
       updateTransform(false);
       reportState();
